@@ -1,3 +1,4 @@
+import { existsSync, readFileSync, statSync } from 'fs';
 import { join } from 'path';
 
 import { subscribe } from '@parcel/watcher';
@@ -5,6 +6,38 @@ import { type Response } from 'express';
 import { simpleGit, type SimpleGit } from 'simple-git';
 
 import { DiffMode } from '../types/watch.js';
+
+/**
+ * Resolves the actual git directory path, handling worktrees.
+ * In a regular repo, .git is a directory.
+ * In a worktree, .git is a file containing "gitdir: /path/to/actual/git/dir"
+ */
+function resolveGitDir(basePath: string): string {
+  const gitPath = join(basePath, '.git');
+
+  if (!existsSync(gitPath)) {
+    return gitPath; // Let the watcher handle the missing path error
+  }
+
+  const stat = statSync(gitPath);
+  if (stat.isDirectory()) {
+    return gitPath;
+  }
+
+  // It's a file (worktree case) - read and parse the gitdir pointer
+  const content = readFileSync(gitPath, 'utf-8').trim();
+  const match = content.match(/^gitdir:\s*(.+)$/);
+  if (match) {
+    const gitdir = match[1];
+    // Handle relative paths
+    if (!gitdir.startsWith('/')) {
+      return join(basePath, gitdir);
+    }
+    return gitdir;
+  }
+
+  return gitPath; // Fallback if format is unexpected
+}
 
 interface FileWatcherConfig {
   watchPath: string;
@@ -89,7 +122,8 @@ export class FileWatcherService {
 
   private async setupWatchers(modeConfig: ModeWatchConfig, basePath: string): Promise<void> {
     for (const watchPath of modeConfig.watchPaths) {
-      const fullPath = join(basePath, watchPath);
+      // Resolve .git to actual git directory (handles worktrees)
+      const fullPath = watchPath === '.git' ? resolveGitDir(basePath) : join(basePath, watchPath);
 
       try {
         const subscription = (await subscribe(
